@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Tuple
 
 import duckdb
 import pandas as pd
+import requests
 
 APPROVED_TABLES = (
     "fact_orders",
@@ -36,6 +37,11 @@ Approved DuckDB analytical tables:
 - dim_stores: store_id, city, night_enabled.
 - dim_customers: customer_id, city, signup_date.
 - cost_rider_by_hour: hour, rider_cost_per_order.
+Business metric definitions:
+- Official refund rate (%) = 100.0 * SUM(refund_amount) / NULLIF(SUM(gmv), 0).
+- On-time % = 100.0 * AVG(CASE WHEN is_on_time THEN 1.0 ELSE 0.0 END).
+- Contribution margin per order = AVG(contribution_margin) (or include unallocated zero-order store-nights from fact_store_nights).
+- Always include supporting numeric columns (counts, rates, INR amounts) in SELECT so answers are verifiable.
 Always write a single read-only DuckDB SELECT or WITH ... SELECT statement. Never use DDL/DML.
 """
 
@@ -225,35 +231,132 @@ def validate_read_only_sql(sql: str) -> Tuple[bool, str]:
     return True, cleaned
 
 
-def _call_llm_for_sql(question: str) -> Optional[str]:
-    """Optionally call OpenAI-compatible API if OPENAI_API_KEY is configured."""
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        return None
+def _get_secret(key: str, default: str = "") -> str:
+    """Read a secret from environment variables or Streamlit st.secrets (never hardcoded)."""
+    val = os.getenv(key, "").strip()
+    if val:
+        return val
     try:
-        from openai import OpenAI
+        import streamlit as st
 
-        model = os.getenv("ZIPPTO_LLM_MODEL", "gpt-4o-mini")
-        client = OpenAI(api_key=api_key)
-        resp = client.chat.completions.create(
-            model=model,
-            temperature=0.0,
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "You convert business questions into a single valid read-only DuckDB SQL SELECT query. "
-                        "Return ONLY raw SQL without markdown fences.\n" + SCHEMA_CONTEXT
-                    ),
-                },
-                {"role": "user", "content": question},
-            ],
+        s_val = st.secrets.get(key, "")
+        return str(s_val).strip() if s_val else default
+    except Exception:
+        return default
+
+
+def get_active_llm_provider() -> Optional[str]:
+    """Return configured LLM provider name ('gemini', 'openai', or None)."""
+    if _get_secret("GEMINI_API_KEY"):
+        return "gemini"
+    if _get_secret("OPENAI_API_KEY"):
+        return "openai"
+    return None
+
+
+def _strip_sql_fences(raw: str) -> str:
+    return re.sub(r"^```(?:sql)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE).strip()
+
+
+def _call_gemini_for_sql(question: str, api_key: str) -> Optional[str]:
+    """Call Google Gemini generateContent REST API to produce read-only DuckDB SQL."""
+    model = _get_secret("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    prompt = (
+        "You convert business questions into a single valid read-only DuckDB SQL SELECT query. "
+        "Return ONLY raw SQL with no markdown fences, no commentary, and no trailing semicolon.\n\n"
+        f"{SCHEMA_CONTEXT}\n\n"
+        f"User question: {question}"
+    )
+    try:
+        resp = requests.post(
+            url,
+            params={"key": api_key},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.0, "maxOutputTokens": 512},
+            },
+            timeout=20,
         )
-        raw = resp.choices[0].message.content or ""
-        raw = re.sub(r"^```(?:sql)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
-        return raw.strip()
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+        return _strip_sql_fences(text) if text.strip() else None
     except Exception:
         return None
+
+
+def _call_gemini_for_explanation(question: str, sql: str, df: pd.DataFrame, api_key: str) -> Optional[str]:
+    """Generate a concise business answer grounded strictly in the verified DuckDB output."""
+    if df.empty:
+        return None
+    model = _get_secret("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    preview = df.head(25).to_csv(index=False)
+    prompt = (
+        "Answer the user's business question in 2-4 crisp bullet points using ONLY the verified DuckDB query output below. "
+        "Use INR (₹) for currency where appropriate. Never invent numbers not present in the table. "
+        "If observational data is compared, briefly note correlation != causation.\n\n"
+        f"Question: {question}\n"
+        f"SQL:\n{sql}\n\n"
+        f"Verified Output (top 25 rows CSV):\n{preview}"
+    )
+    try:
+        resp = requests.post(
+            url,
+            params={"key": api_key},
+            json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 350},
+            },
+            timeout=20,
+        )
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+        return text or None
+    except Exception:
+        return None
+
+
+def _call_llm_for_sql(question: str) -> Tuple[Optional[str], Optional[str]]:
+    """Optionally call configured LLM API (Gemini preferred, then OpenAI). Returns (sql, provider)."""
+    gemini_key = _get_secret("GEMINI_API_KEY")
+    if gemini_key:
+        sql = _call_gemini_for_sql(question, gemini_key)
+        if sql:
+            return sql, "gemini"
+
+    openai_key = _get_secret("OPENAI_API_KEY")
+    if openai_key:
+        try:
+            from openai import OpenAI
+
+            model = _get_secret("ZIPPTO_LLM_MODEL", "gpt-4o-mini")
+            client = OpenAI(api_key=openai_key)
+            resp = client.chat.completions.create(
+                model=model,
+                temperature=0.0,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "You convert business questions into a single valid read-only DuckDB SQL SELECT query. "
+                            "Return ONLY raw SQL without markdown fences.\n" + SCHEMA_CONTEXT
+                        ),
+                    },
+                    {"role": "user", "content": question},
+                ],
+            )
+            raw = resp.choices[0].message.content or ""
+            return _strip_sql_fences(raw), "openai"
+        except Exception:
+            return None, None
+    return None, None
 
 
 def _match_curated_sql(question: str) -> Tuple[str, str]:
@@ -346,8 +449,13 @@ def ask_data(
     question: str,
 ) -> Dict[str, object]:
     """Answer a natural-language analytics question with validated, read-only DuckDB SQL."""
-    llm_sql = _call_llm_for_sql(question)
-    mode = "LLM (OpenAI API)" if llm_sql else "Verified Analytical Engine (No API key required)"
+    llm_sql, provider = _call_llm_for_sql(question)
+    if provider == "gemini":
+        mode = f"Gemini API ({_get_secret('GEMINI_MODEL', 'gemini-3.5-flash-lite')})"
+    elif provider == "openai":
+        mode = f"OpenAI API ({_get_secret('ZIPPTO_LLM_MODEL', 'gpt-4o-mini')})"
+    else:
+        mode = "Verified Analytical Engine (Fallback / No API key)"
     note = "Generated dynamically via configured LLM API and verified read-only against DuckDB."
 
     if llm_sql:
@@ -377,7 +485,13 @@ def ask_data(
 
     try:
         df = conn.execute(sql_to_run).df()
-        summary = _generate_verified_summary(question, df, note)
+        summary = None
+        if provider == "gemini":
+            gemini_key = _get_secret("GEMINI_API_KEY")
+            if gemini_key:
+                summary = _call_gemini_for_explanation(question, sql_to_run, df, gemini_key)
+        if not summary:
+            summary = _generate_verified_summary(question, df, note)
         return {
             "ok": True,
             "mode": mode,
@@ -387,6 +501,21 @@ def ask_data(
             "summary": summary,
         }
     except Exception as exc:
+        # If LLM produced invalid SQL syntax, fall back seamlessly to curated DuckDB query
+        if provider is not None:
+            fb_sql, fb_note = _match_curated_sql(question)
+            try:
+                fb_df = conn.execute(fb_sql).df()
+                return {
+                    "ok": True,
+                    "mode": f"Verified Analytical Engine (fallback after LLM SQL error)",
+                    "sql": fb_sql,
+                    "error": "",
+                    "df": fb_df,
+                    "summary": _generate_verified_summary(question, fb_df, fb_note),
+                }
+            except Exception:
+                pass
         return {
             "ok": False,
             "mode": mode,

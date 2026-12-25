@@ -6,7 +6,7 @@ import os
 import duckdb
 import streamlit as st
 
-from src.assistant import ask_data
+from src.assistant import ask_data, get_active_llm_provider
 from views.ui import render_callout, render_page_header
 
 EXAMPLE_QUESTIONS = [
@@ -27,12 +27,21 @@ def render(conn: duckdb.DuckDBPyConnection) -> None:
         badge="BONUS C · SAFE NL-TO-SQL",
     )
 
-    has_key = bool(os.getenv("OPENAI_API_KEY", "").strip())
+    provider = get_active_llm_provider()
+    if provider == "gemini":
+        mode_label = "LLM API Enabled (Google Gemini)"
+        tone = "positive"
+    elif provider == "openai":
+        mode_label = "LLM API Enabled (OpenAI)"
+        tone = "positive"
+    else:
+        mode_label = "Deterministic Verified SQL Engine (Zero API Key Needed)"
+        tone = "info"
     render_callout(
-        f"Engine Mode: {'LLM API Enabled (OpenAI)' if has_key else 'Deterministic Verified SQL Engine (Zero API Key Needed)'}",
+        f"Engine Mode: {mode_label}",
         "All queries are strictly validated as single read-only <code>SELECT</code> / <code>WITH</code> statements against approved analytical tables. "
         "Write/DDL operations are blocked automatically. Answers cite live DuckDB outputs only — zero fabricated numbers.",
-        tone="info" if not has_key else "positive",
+        tone=tone,
     )
 
     st.markdown("**Quick-ask sample questions:**")
