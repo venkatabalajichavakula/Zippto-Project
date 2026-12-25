@@ -206,3 +206,80 @@ def test_weekly_trend_chart_all_16_weeks_no_typeerror(db_conn):
     weekly_post = get_weekly_performance(db_conn, FilterState(since_launch_only=True))
     fig_post = make_weekly_trend_chart(weekly_post, metric="orders", title="Post-Launch Trend")
     assert len(fig_post.layout.shapes) == 0
+
+
+def test_0400_ist_boundary_and_operating_hours(db_conn):
+    """Verify strict 00:00 <= Night < 04:00 IST boundary and zero delivered orders 04:00-05:59."""
+    wrong_day = db_conn.execute(
+        "SELECT COUNT(*) FROM clean_orders_delivered WHERE order_hour_ist IN (4, 5) AND is_night = TRUE"
+    ).fetchone()[0]
+    assert wrong_day == 0
+    # Exactly 04:00-05:59 IST has 0 delivered orders in Zippto dataset
+    dead_window = db_conn.execute(
+        "SELECT COUNT(*) FROM clean_orders_delivered WHERE order_hour_ist IN (4, 5)"
+    ).fetchone()[0]
+    assert dead_window == 0
+    # Boundary spot check: 03:xx is Night, 06:xx is Day
+    h3_day = db_conn.execute(
+        "SELECT COUNT(*) FROM clean_orders_delivered WHERE order_hour_ist = 3 AND period != 'Night'"
+    ).fetchone()[0]
+    h6_night = db_conn.execute(
+        "SELECT COUNT(*) FROM clean_orders_delivered WHERE order_hour_ist = 6 AND period != 'Day'"
+    ).fetchone()[0]
+    assert h3_day == 0 and h6_night == 0
+
+
+def test_refund_adjusted_cm_ordering_and_no_double_counting(db_conn):
+    """Verify View A (official) >= View B1 (refund-margin adj) >= View B2 (full refund deduction)."""
+    fin = get_financial_summary(db_conn, FilterState(since_launch_only=True), group_by=["period"])
+    for _, row in fin.iterrows():
+        assert row["cm_per_order"] >= row["cm_per_order_refund_adj"]
+        assert row["cm_per_order_refund_adj"] >= row["cm_per_order_full_refund"]
+    # Verify delivery fees strictly match experiment assignment compliance
+    bad_fd_fee = db_conn.execute(
+        "SELECT COUNT(*) FROM fact_orders WHERE is_since_launch AND is_night AND experiment_group = 'free_delivery' AND delivery_fee != 0"
+    ).fetchone()[0]
+    bad_ct_fee = db_conn.execute(
+        "SELECT COUNT(*) FROM fact_orders WHERE is_since_launch AND is_night AND experiment_group = 'control' AND delivery_fee != 25"
+    ).fetchone()[0]
+    assert bad_fd_fee == 0 and bad_ct_fee == 0
+
+
+def test_experiment_itt_denominators_and_q12_reconciliation(db_conn):
+    """Verify assigned-user ITT denominators (incl. zero-order users) match Q12 exactly."""
+    assigned_total = db_conn.execute("SELECT COUNT(*) FROM dim_experiment_assignment").fetchone()[0]
+    assert assigned_total == 42_000
+    exp = run_experiment_analysis(db_conn, n_boot=200)
+    assert exp["balance"]["n_free_delivery"] + exp["balance"]["n_control"] == assigned_total
+    ans_df, detail_dfs = run_all_business_questions(db_conn, export_csv=False)
+    q12 = detail_dfs["Q12"]
+    fd_q12 = float(q12[q12["experiment_group"] == "free_delivery"]["night_orders_per_user"].iloc[0])
+    ct_q12 = float(q12[q12["experiment_group"] == "control"]["night_orders_per_user"].iloc[0])
+    freq_row = exp["metrics_df"][exp["metrics_df"]["metric"] == "Night Orders / Assigned User"].iloc[0]
+    assert math.isclose(fd_q12, freq_row["free_delivery"], abs_tol=1e-4)
+    assert math.isclose(ct_q12, freq_row["control"], abs_tol=1e-4)
+
+
+def test_assistant_deterministic_fallback_without_api_key(db_conn, monkeypatch):
+    """Ensure AI Data Assistant works reliably with zero external API keys configured."""
+    import src.assistant as assistant_mod
+
+    monkeypatch.setattr(assistant_mod, "_get_secret", lambda key, default="": "")
+    assert assistant_mod.get_active_llm_provider() is None
+    res = assistant_mod.ask_data(db_conn, "Which city loses the most money at night?")
+    assert res["ok"] is True
+    assert not res["df"].empty
+    assert res["df"].iloc[0]["city"] == "Hyderabad"
+
+
+def test_forecast_beats_baseline_and_ci_bounds(db_conn):
+    """Verify 4-week Holt-Winters forecast evaluates out-of-sample and has valid prediction intervals."""
+    from src.forecast import run_night_demand_forecast
+
+    fc = run_night_demand_forecast(db_conn)
+    m = fc["metrics"]
+    assert m["hw_rmse"] < m["baseline_rmse"]
+    fdf = fc["forecast_df"]
+    assert len(fdf) == 28
+    assert (fdf["ci_low"] <= fdf["model_pred"]).all()
+    assert (fdf["model_pred"] <= fdf["ci_high"]).all()

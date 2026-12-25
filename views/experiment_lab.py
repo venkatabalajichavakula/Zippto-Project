@@ -131,6 +131,56 @@ def render(conn: duckdb.DuckDBPyConnection, filters: FilterState, db_path: str) 
             use_container_width=True,
             hide_index=True,
         )
+
+        # Explicitly distinguish Intention-to-Treat (all assigned users) vs Purchaser-Only (conditioned on buying)
+        st.subheader("Intention-to-Treat (ITT) vs Purchaser-Only Comparison")
+        st.caption(
+            "**Causal rule:** Only **ITT** (all assigned users, including zero-order users) preserves randomisation. "
+            "Purchaser-only metrics are shown solely for descriptive context because treatment affects *who* buys."
+        )
+        city_clause = ""
+        po_params = []
+        if filters.cities:
+            ph = ", ".join(["?"] * len(filters.cities))
+            city_clause = f"AND city IN ({ph})"
+            po_params.extend(filters.cities)
+        purchaser_df = conn.execute(f"""
+            WITH cust_n AS (
+                SELECT
+                    experiment_group,
+                    customer_id,
+                    COUNT(*) AS n_ord,
+                    SUM(gmv) AS gmv,
+                    SUM(contribution_margin) AS cm
+                FROM fact_orders
+                WHERE is_since_launch = TRUE AND is_night = TRUE {city_clause}
+                GROUP BY experiment_group, customer_id
+            )
+            SELECT
+                experiment_group,
+                COUNT(*) AS night_purchasers,
+                AVG(n_ord) AS orders_per_purchaser,
+                AVG(gmv) AS gmv_per_purchaser,
+                AVG(cm) AS cm_per_purchaser
+            FROM cust_n
+            GROUP BY experiment_group
+            ORDER BY experiment_group DESC
+        """, po_params).df()
+        itt_df = __import__("pandas").DataFrame([
+            {"experiment_group": "free_delivery", "assigned_users": bal["n_free_delivery"], "itt_orders_per_user": freq_row["free_delivery"], "itt_cm_per_user": cm_row["free_delivery"]},
+            {"experiment_group": "control", "assigned_users": bal["n_control"], "itt_orders_per_user": freq_row["control"], "itt_cm_per_user": cm_row["control"]},
+        ])
+        comp_itt = itt_df.merge(purchaser_df, on="experiment_group", how="left")
+        st.dataframe(
+            comp_itt.style.format({
+                "assigned_users": "{:,}", "itt_orders_per_user": "{:.4f}", "itt_cm_per_user": "₹{:,.2f}",
+                "night_purchasers": "{:,}", "orders_per_purchaser": "{:.3f}",
+                "gmv_per_purchaser": "₹{:,.0f}", "cm_per_purchaser": "₹{:,.2f}",
+            }),
+            use_container_width=True,
+            hide_index=True,
+        )
+
         st.download_button(
             "⬇ Download Experiment Statistical Results (CSV)",
             mdf.to_csv(index=False).encode("utf-8"),

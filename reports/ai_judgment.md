@@ -30,9 +30,16 @@ Every generated calculation was independently cross-checked before moving to the
 - **How it was caught:** When inspecting the printed live output from our end-to-end verification script (`verify_pipeline.py`), `SHYD00` reported `breakeven_orders_per_night = 2,661.05` — which is physically impossible for a single store in one 4-hour night window! Dividing `2,661.05` by `56` nights yielded `~47.5 orders/store-night`, revealing immediately that the numerator summed all 56 nights of fixed store cost (`56 × ₹2,300 = ₹128,800`) instead of a single store-night's cost (`₹2,300`).
 - **Root cause fix:** Changed `SUM(store_night_cost)` to `AVG(store_night_cost)` in `src/financials.py`, yielding realistic per-night breakeven volumes of `~45–50 orders/store-night`.
 
-### Secondary Environment Catch: `reportlab 5.2.0` vs `streamlit 1.60.0` Pillow Conflict
-- Installing unpinned `reportlab` pulled `reportlab 5.2.0`, which required `pillow>=13.0.0`, conflicting with `streamlit 1.60.0` (`pillow<13`).
-- Caught immediately from pip's resolver warning and fixed by pinning `pillow<13` and `reportlab<5` in both the local environment and `requirements.txt`.
+### Additional Verified Bugs Caught During Deployment & Live Testing
+1. **Plotly categorical `add_vline` `TypeError` (live Streamlit Cloud bug):**
+   - On `All 16 Weeks (Wks 1–16)`, `fig.add_vline(x="W9", annotation_text=...)` in `src/charts.py` threw a `TypeError` on categorical string x-axes. Fixed by replacing with `add_shape(type="line", yref="paper")` + `add_annotation(yref="paper")` and adding a pytest regression test.
+2. **Gemini API model deprecation & metric ambiguity:**
+   - Verified directly against the live Google Gemini API that `gemini-2.5-flash` / `gemini-2.0-flash` returned HTTP 404 for new keys, switching to active `gemini-3.5-flash-lite` (HTTP 200).
+   - Observed Gemini generating order-count refund rate (`has_refund / COUNT(*)`) instead of official GMV refund rate (`SUM(refund_amount) / SUM(gmv)`), and tightened `SCHEMA_CONTEXT` with explicit official metric definitions.
+3. **Hardcoded summary numbers in `views/cfo_insights.py` & `src/reports.py`:**
+   - Caught during final audit scan and replaced with 100% live DuckDB-computed values.
+4. **Environment dependency conflict:**
+   - Unpinned `reportlab 5.2.0` required `pillow>=13.0.0`, conflicting with `streamlit 1.60.0` (`pillow<13`). Fixed by pinning `reportlab<5` and `pillow<13` in `requirements.txt`.
 
 ## 4. Decisions Independently Verified Against Source Data
 - **Timezone determination:** Verified empirically via hourly order distributions (and exact 1:1 match with `source_system='legacy_pos'` and trailing `'Z'`), NOT guessed blindly.

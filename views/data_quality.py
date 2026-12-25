@@ -31,6 +31,9 @@ def render(conn: duckdb.DuckDBPyConnection) -> None:
     raw_cnt = int(wf_df.iloc[0]["row_delta"])
     final_cnt = int(wf_df.iloc[-1]["row_delta"])
     dups_removed = abs(int(wf_df.iloc[1]["row_delta"]))
+    test_unique_removed = abs(int(wf_df.iloc[2]["row_delta"]))
+    refunds_sep = abs(int(wf_df.iloc[3]["row_delta"]))
+    cancelled_sep = abs(int(wf_df.iloc[4]["row_delta"]))
     all_pass = (dq_df["validation_status"] == "PASS").all()
 
     c1, c2, c3, c4 = st.columns(4)
@@ -39,7 +42,7 @@ def render(conn: duckdb.DuckDBPyConnection) -> None:
     with c2:
         render_kpi_card("Cleaned Delivered Orders", f"{final_cnt:,}", f"Retained {final_cnt/raw_cnt*100:.1f}%", "positive")
     with c3:
-        render_kpi_card("Duplicate order_id Removed", f"{dups_removed:,}", "Exact + cross-format", "warning")
+        render_kpi_card("Unique Dups / Tests Removed", f"{dups_removed:,} / {test_unique_removed:,}", f"Refunds: {refunds_sep:,} · Canc: {cancelled_sep:,}", "warning")
     with c4:
         render_kpi_card("Validation Checks", f"{(dq_df['validation_status']=='PASS').sum()}/{len(dq_df)} PASS", "Zero integrity failures" if all_pass else "Check failures", "positive" if all_pass else "negative")
 

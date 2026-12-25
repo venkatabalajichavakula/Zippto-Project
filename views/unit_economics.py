@@ -70,14 +70,40 @@ def render(conn: duckdb.DuckDBPyConnection, filters: FilterState) -> None:
         st.plotly_chart(make_waterfall_chart(wf_df, f"GMV → Contribution Margin Waterfall ({wf_mode})"), use_container_width=True)
 
     render_callout(
-        "Refund Treatment Transparency (cost_sheet.json vs Sensitivity)",
-        "The official challenge formula defines <code>Net Revenue = 22% × (GMV − discount) + delivery_fee</code>. "
-        "Below we also disclose two conservative refund sensitivities for CFO review: "
-        f"Night CM/order is <b>{fmt_inr_exact(by_period.loc[by_period['period']=='Night','cm_per_order'].iloc[0]) if not by_period[by_period['period']=='Night'].empty else '—'}</b> (official), "
-        f"<b>{fmt_inr_exact(by_period.loc[by_period['period']=='Night','cm_per_order_refund_adj'].iloc[0]) if not by_period[by_period['period']=='Night'].empty else '—'}</b> (less 22% refund margin), and "
-        f"<b>{fmt_inr_exact(by_period.loc[by_period['period']=='Night','cm_per_order_full_refund'].iloc[0]) if not by_period[by_period['period']=='Night'].empty else '—'}</b> (less 100% refunded GMV).",
+        "Refund Treatment Transparency — Official Formula vs Refund-Adjusted Sensitivity",
+        "<b>View A (Official cost_sheet.json):</b> <code>Net Revenue = 22% × (GMV − discount) + delivery_fee</code>. Refunds are tracked separately in <code>clean_refunds</code> (never double-subtracted).<br>"
+        "<b>View B (Refund-Adjusted Sensitivity):</b> Adjusts goods margin for linked refunds using <code>22% × max(GMV − refund − discount, 0) + delivery_fee</code> (moderate) and full refunded GMV deduction (conservative floor). "
+        "Below is the exact side-by-side comparison for the current global filter.",
         tone="info",
     )
+
+    if not by_period.empty:
+        comp_rows = []
+        for _, pr in by_period.sort_values("period", ascending=False).iterrows():
+            comp_rows.append({
+                "Period": pr["period"],
+                "Orders": int(pr["orders"]),
+                "View A: Official CM (₹)": float(pr["contribution_margin"]),
+                "View A: Official CM/Order (₹)": float(pr["cm_per_order"]),
+                "View B1: Refund-Margin Adj CM (₹)": float(pr["cm_post_refund_margin_adj"]),
+                "View B1: Refund-Margin Adj/Order (₹)": float(pr["cm_per_order_refund_adj"]),
+                "View B2: Full-Refund CM (₹)": float(pr["cm_full_refund_deducted"]),
+                "View B2: Full-Refund/Order (₹)": float(pr["cm_per_order_full_refund"]),
+            })
+        comp_df = __import__("pandas").DataFrame(comp_rows)
+        st.dataframe(
+            comp_df.style.format({
+                "Orders": "{:,}",
+                "View A: Official CM (₹)": "₹{:,.0f}",
+                "View A: Official CM/Order (₹)": "₹{:,.2f}",
+                "View B1: Refund-Margin Adj CM (₹)": "₹{:,.0f}",
+                "View B1: Refund-Margin Adj/Order (₹)": "₹{:,.2f}",
+                "View B2: Full-Refund CM (₹)": "₹{:,.0f}",
+                "View B2: Full-Refund/Order (₹)": "₹{:,.2f}",
+            }),
+            use_container_width=True,
+            hide_index=True,
+        )
 
     col_a, col_b = st.columns(2)
     with col_a:

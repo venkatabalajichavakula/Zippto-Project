@@ -166,15 +166,28 @@ def generate_cfo_memo_pdf(conn: duckdb.DuckDBPyConnection, out_path: Path = CFO_
     story.append(rec_box)
     story.append(Spacer(1, 5))
 
-    # KPI Strip
+    # KPI Strip (100% dynamic)
+    bal = exp["balance"]
+    mdf = exp["metrics_df"]
+    freq_row = mdf[mdf["metric"] == "Night Orders / Assigned User"].iloc[0]
+    aov_row = mdf[mdf["metric"] == "Night AOV (₹ / order)"].iloc[0]
+    cm_ord_row = mdf[mdf["metric"] == "Night Total CM / Order (₹)"].iloc[0]
+    bs = cb["bonus_summary_df"]
+    na_r = bs[bs["customer_type"] == "Night Active (1+ night)"].iloc[0]
+    do_r = bs[bs["customer_type"] == "Day-Only Active"].iloc[0]
+    blr_e = city_eff[city_eff["city"] == "Bengaluru"].iloc[0]
+    mum_e = city_eff[city_eff["city"] == "Mumbai"].iloc[0]
+    avg_store_po = float(night_r["night_store_cost"] / night_r["orders"])
+    rmse_str = f"{fm['hw_rmse']:.1f} vs {fm['baseline_rmse']:.1f}"
+
     kpi_tbl = Table(
         [
             [
-                Paragraph("<b>Night CM / Order</b><br/><font size=11 color='#DC2626'>INR " + f"{night_r['cm_per_order']:,.2f}" + "</font><br/><font size=6.5 color='#64748B'>Total: INR " + f"{night_r['contribution_margin']/1e5:,.2f}L" + "</font>", st["td"]),
-                Paragraph("<b>Day CM / Order</b><br/><font size=11 color='#059669'>INR " + f"{day_r['cm_per_order']:,.2f}" + "</font><br/><font size=6.5 color='#64748B'>Total: INR " + f"{day_r['contribution_margin']/1e7:,.2f} Cr" + "</font>", st["td"]),
-                Paragraph("<b>Free-Deliv. W16 Lift</b><br/><font size=11 color='#DC2626'>" + f"{nt['week16_lift_pct']:+.2f}%" + "</font><br/><font size=6.5 color='#64748B'>Down from " + f"{nt['week9_lift_pct']:+.1f}%" + " (W9)</font>", st["td"]),
-                Paragraph("<b>Foregone Fees (8 wks)</b><br/><font size=11 color='#D97706'>INR " + f"{sf['fee_foregone_inr']/1e5:,.2f}L" + "</font><br/><font size=6.5 color='#64748B'>15,754 orders x INR 25</font>", st["td"]),
-                Paragraph("<b>Night Repeat Rate</b><br/><font size=11 color='#059669'>85.72%</font><br/><font size=6.5 color='#64748B'>7,687 / 8,968 users</font>", st["td"]),
+                Paragraph("<b>Night CM / Order</b><br/><font size=10.5 color='#DC2626'>INR " + f"{night_r['cm_per_order']:,.2f}" + "</font><br/><font size=6.2 color='#64748B'>Ref-adj: INR " + f"{night_r['cm_per_order_refund_adj']:,.2f}" + "</font>", st["td"]),
+                Paragraph("<b>Day CM / Order</b><br/><font size=10.5 color='#059669'>INR " + f"{day_r['cm_per_order']:,.2f}" + "</font><br/><font size=6.2 color='#64748B'>Total: INR " + f"{day_r['contribution_margin']/1e7:,.2f} Cr" + "</font>", st["td"]),
+                Paragraph("<b>Free-Deliv. W16 Lift</b><br/><font size=10.5 color='#DC2626'>" + f"{nt['week16_lift_pct']:+.2f}%" + "</font><br/><font size=6.2 color='#64748B'>Down from " + f"{nt['week9_lift_pct']:+.1f}%" + " (W9)</font>", st["td"]),
+                Paragraph("<b>Foregone Fees (8 wks)</b><br/><font size=10.5 color='#D97706'>INR " + f"{sf['fee_foregone_inr']/1e5:,.2f}L" + "</font><br/><font size=6.2 color='#64748B'>" + f"{sf['fd_night_orders']:,}" + " ord x INR 25</font>", st["td"]),
+                Paragraph("<b>Night Repeat Rate</b><br/><font size=10.5 color='#059669'>" + f"{cb['repeat_rate_pct']:.2f}%" + "</font><br/><font size=6.2 color='#64748B'>" + f"{cb['repeat_night_customers']:,} / {cb['total_night_customers']:,}" + " users</font>", st["td"]),
             ]
         ],
         colWidths=[36.8 * mm] * 5,
@@ -185,24 +198,24 @@ def generate_cfo_memo_pdf(conn: duckdb.DuckDBPyConnection, out_path: Path = CFO_
                 ("BACKGROUND", (0, 0), (-1, -1), LIGHT_BG),
                 ("GRID", (0, 0), (-1, -1), 0.4, BORDER),
                 ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                ("TOPPADDING", (0, 0), (-1, -1), 4.5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+                ("TOPPADDING", (0, 0), (-1, -1), 4.0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4.0),
             ]
         )
     )
     story.append(kpi_tbl)
 
-    # 2. Three Strongest Pieces of Evidence
+    # 2. Three Strongest Pieces of Evidence (100% dynamic)
     story.append(Paragraph("2. Three Strongest Pieces of Evidence", st["h2"]))
     ev_text = (
-        f"• <b>Evidence 1 — Night Economics Depend on Fee &amp; Density:</b> Overall night CM is <b>INR {night_r['cm_per_order']:,.2f}/order</b> "
-        f"(vs <b>INR {day_r['cm_per_order']:,.2f}</b> day) due to INR 58 rider cost, INR 70.23 allocated store cost (16 stores x 56 nights x INR 2,300), "
-        f"and lower AOV (INR {night_r['aov']:,.0f} vs INR {day_r['aov']:,.0f}). Crucially, the INR 25-fee control arm is <b>profitable in Bengaluru (+INR 7.03/user) and Mumbai (+INR 2.80/user)</b>.<br/>"
-        f"• <b>Evidence 2 — Free-Delivery Lift Is Pure Novelty:</b> Pooled 8-week lift (+14.85%) hides a rapid collapse from <b>{nt['week9_lift_pct']:+.2f}%</b> in Week 9 "
+        f"• <b>Evidence 1 — Night Economics Depend on Fee &amp; Density:</b> Official night CM is <b>INR {night_r['cm_per_order']:,.2f}/order</b> "
+        f"(vs <b>INR {day_r['cm_per_order']:,.2f}</b> day) due to INR 58 rider cost, INR {avg_store_po:,.2f} allocated store cost (16 stores x 56 nights x INR 2,300), "
+        f"and lower AOV (INR {night_r['aov']:,.0f} vs INR {day_r['aov']:,.0f}). Crucially, the INR 25-fee control arm is <b>profitable in Bengaluru (+INR {blr_e['control_cm_per_user']:.2f}/user) and Mumbai (+INR {mum_e['control_cm_per_user']:.2f}/user)</b>.<br/>"
+        f"• <b>Evidence 2 — Free-Delivery Lift Is Pure Novelty:</b> Pooled 8-week lift ({freq_row['rel_lift_pct']:+.2f}%) hides a rapid collapse from <b>{nt['week9_lift_pct']:+.2f}%</b> in Week 9 "
         f"to <b>{nt['week16_lift_pct']:+.2f}%</b> in Week 16 (OLS slope: <b>{nt['slope_pct_pts_per_week']:.2f} pp/wk</b>, p = {nt['slope_p_value']:.4f}, R2 = {nt['r_squared']:.2f}). "
         f"Free delivery destroys <b>INR {abs(sf['cm_diff_per_user']):.2f} CM/assigned user</b> (p &lt; 0.0001) with zero durable demand lift.<br/>"
-        f"• <b>Evidence 3 — No Daytime Retention Halo:</b> Contrary to Growth's hypothesis, night-active users averaged <b>3.44 day orders</b> post-launch (virtually unchanged from <b>3.45</b> pre-launch) "
-        f"versus <b>3.97</b> for day-only users (observational DiD: {bt['did_estimate_day_orders']:+.2f} orders/user). Night habit stays inside the night window."
+        f"• <b>Evidence 3 — No Daytime Retention Halo:</b> Contrary to Growth's hypothesis, night-active users averaged <b>{na_r['avg_post_day_orders']:.2f} day orders</b> post-launch (pre: <b>{na_r['avg_pre_day_orders']:.2f}</b>) "
+        f"versus <b>{do_r['avg_post_day_orders']:.2f}</b> for day-only users (observational DiD: {bt['did_estimate_day_orders']:+.2f} orders/user). Night habit stays inside the night window."
     )
     story.append(Paragraph(ev_text, st["body"]))
 
@@ -236,7 +249,12 @@ def generate_cfo_memo_pdf(conn: duckdb.DuckDBPyConnection, out_path: Path = CFO_
         ],
     ]
     story.append(_std_table(nd_data, [22*mm, 16*mm, 19*mm, 15*mm, 19*mm, 18*mm, 18*mm, 21*mm, 19*mm, 17*mm], st))
-    story.append(Paragraph("<i>Sensitivity: Night CM/order is INR -24.36 after deducting 22% refund margin impact, and INR -34.44 deducting 100% refunded GMV.</i>", st["small"]))
+    story.append(Paragraph(
+        f"<i>View A (Official cost_sheet.json) shown above; refunds are NOT double-subtracted. "
+        f"View B (Refund-Adjusted Sensitivity): Night CM/order = INR {night_r['cm_per_order_refund_adj']:,.2f} (less 22% refund margin) "
+        f"and INR {night_r['cm_per_order_full_refund']:,.2f} (less 100% refunded GMV); Day = INR {day_r['cm_per_order_refund_adj']:,.2f} / INR {day_r['cm_per_order_full_refund']:,.2f}.</i>",
+        st["small"],
+    ))
 
     # 4 & 5 Side-by-side summary tables: Experiment & City Action
     story.append(Paragraph("4. City-Level Night Performance &amp; Recommended Action", st["h2"]))
@@ -261,24 +279,25 @@ def generate_cfo_memo_pdf(conn: duckdb.DuckDBPyConnection, out_path: Path = CFO_
         ])
     story.append(_std_table(city_rows, [23*mm, 18*mm, 25*mm, 23*mm, 23*mm, 23*mm, 49*mm], st))
 
-    # 5. Free-delivery experiment key takeaways
-    story.append(Paragraph("5. Free-Delivery Experiment Findings (n = 42,000 Assigned Users, SRM p = 0.34)", st["h2"]))
+    # 5. Free-delivery experiment key takeaways (100% dynamic)
+    story.append(Paragraph(f"5. Free-Delivery Experiment Findings (n = {bal['n_free_delivery']+bal['n_control']:,} Assigned Users, SRM p = {bal['srm_p_value']:.2f})", st["h2"]))
     exp_body = (
-        f"• <b>Pooled metrics:</b> Free delivery (n=21,098) vs Control (n=20,902): Night orders/user <b>0.7467 vs 0.6501 (+14.85%, p&lt;0.0001)</b>; "
-        f"Night AOV <b>INR 475.54 vs INR 474.54 (p=0.71, flat)</b>; Night Total CM/order <b>INR -32.91 vs INR -8.31 (-INR 24.60/order)</b>.<br/>"
-        f"• <b>Novelty &amp; Demand Forecast:</b> Weekly lift faded monotonically (-4.26 pp/week) to <b>-0.03% in W16</b>. "
-        f"4-week forward forecast (Holt-Winters, RMSE 20.3 vs 27.3 baseline) projects <b>{fm['forecast_4w_total']:,.0f} night orders</b> "
-        f"(95% PI: {fm['ci_4w_low']:,.0f}–{fm['ci_4w_high']:,.0f}), steady at ~{fm['avg_daily_forecast']:.0f}/day — insufficient alone to fix HYD/GUR without hub consolidation."
+        f"• <b>ITT metrics (incl. 0-order users):</b> Free delivery (n={bal['n_free_delivery']:,}) vs Control (n={bal['n_control']:,}): "
+        f"Night ord/user <b>{freq_row['free_delivery']:.4f} vs {freq_row['control']:.4f} ({freq_row['rel_lift_pct']:+.2f}%, p&lt;0.0001)</b>; "
+        f"Night AOV <b>INR {aov_row['free_delivery']:,.2f} vs INR {aov_row['control']:,.2f} (p={aov_row['p_value']:.2f}, flat)</b>; "
+        f"Night CM/ord <b>INR {cm_ord_row['free_delivery']:,.2f} vs INR {cm_ord_row['control']:,.2f} (INR {cm_ord_row['abs_diff']:+,.2f})</b>.<br/>"
+        f"• <b>Novelty &amp; Demand Forecast:</b> Lift faded {nt['slope_pct_pts_per_week']:.2f} pp/wk to <b>{nt['week16_lift_pct']:+.2f}% in W16</b>. "
+        f"4-week Holt-Winters forecast (RMSE {rmse_str} baseline) projects <b>{fm['forecast_4w_total']:,.0f} night orders</b> "
+        f"(95% PI: {fm['ci_4w_low']:,.0f}–{fm['ci_4w_high']:,.0f}) — steady at ~{fm['avg_daily_forecast']:.0f}/day, insufficient alone to fix HYD/GUR."
     )
     story.append(Paragraph(exp_body, st["body"]))
 
-    # 6. Risks & Limitations
-    story.append(Paragraph("6. Key Risks &amp; Analytical Limitations", st["h2"]))
+    # 6. Risks & Limitations (Financial vs Operational clearly separated)
+    story.append(Paragraph("6. Financial Risks, Operational Risks &amp; Limitations", st["h2"]))
     risks = (
-        "• <b>Refund margin &amp; SLA risk:</b> Reinstating INR 25 fee may trigger minor short-term churn (~5–10% risk); monitor weekly active night users.<br/>"
-        "• <b>Unobserved rider shift cost &amp; shrink:</b> Cost sheet excludes rider idle-wait subsidies, late-night safety premiums, and perishable wastage.<br/>"
-        "• <b>8-week observation horizon:</b> Long-term brand/LTV retention beyond Week 16 and observational daytime halo require a longer holdout.<br/>"
-        "• <b>Operational SLA note:</b> Night refund rate (2.72%) exceeds daytime (1.81%) — investigate late-night item quality/stockouts separately."
+        "• <b>Financial risks:</b> Reinstating INR 25 fee may cause minor short-term churn (~5–10% risk); cost sheet omits rider idle-wait subsidies, late-night safety premiums, and perishable shrink; linear 365-day savings assumes stable volume.<br/>"
+        f"• <b>Operational risks:</b> Night refund rate (<b>{night_r['refund_rate_pct']:.2f}%</b>) exceeds daytime (<b>{day_r['refund_rate_pct']:.2f}%</b>) — audit stockouts, cold-chain &amp; picking accuracy; consolidating HYD/GUR hubs may slightly lengthen 15m SLA delivery radius.<br/>"
+        "• <b>Analytical limitations:</b> 8-week post-launch window cannot fully measure multi-quarter LTV/retention; daytime halo analysis is observational (selection bias)."
     )
     story.append(Paragraph(risks, st["body"]))
 
@@ -307,7 +326,7 @@ def generate_cfo_memo_pdf(conn: duckdb.DuckDBPyConnection, out_path: Path = CFO_
             [
                 Paragraph("Days 46–90", st["td"]),
                 Paragraph("Finance &amp; Analytics", st["td"]),
-                Paragraph("Audit refund root causes (2.72% night rate); run 90-day holdout to re-measure true LTV/retention", st["td"]),
+                Paragraph(f"Audit refund root causes ({night_r['refund_rate_pct']:.2f}% night rate); run 90-day holdout to re-measure true LTV/retention", st["td"]),
                 Paragraph("City-level Night CM &gt;= INR 0", st["td"]),
             ],
         ],
