@@ -1,0 +1,22 @@
+# Python / environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Secrets & local config
+.env
+.streamlit/secrets.toml
+
+# Local caches & OS files
+.DS_Store
+Thumbs.db
+*.log
+
+# Note: data/zippto.duckdb is automatically rebuilt idempotently from Data _set/
+# Uncomment below if deploying without regenerating DuckDB from source:
+data/*.duckdb
+data/*.duckdb.wal
