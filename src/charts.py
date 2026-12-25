@@ -130,15 +130,28 @@ def make_weekly_trend_chart(weekly_df: pd.DataFrame, metric: str = "orders", tit
                 hovertemplate=f"<b>%{{x}} ({period})</b><br>{metric}: %{{y:,.2f}}<extra></extra>",
             )
         )
-    # Mark night delivery launch between W8 and W9 if pre-launch weeks exist
+    # Mark night delivery launch at W9 if pre-launch and post-launch weeks are both visible.
+    # Use add_shape + add_annotation instead of add_vline so categorical string x-axes never raise TypeError.
     if weekly_df["week_num"].min() <= 8 and weekly_df["week_num"].max() >= 9:
-        fig.add_vline(
+        fig.add_shape(
+            type="line",
+            x0="W9",
+            x1="W9",
+            y0=0,
+            y1=1,
+            yref="paper",
+            line=dict(color=THEME["amber"], width=1.6, dash="dash"),
+        )
+        fig.add_annotation(
             x="W9",
-            line_dash="dash",
-            line_color=THEME["amber"],
-            annotation_text="Night Launch (Sep 28)",
-            annotation_position="top right",
-            annotation_font=dict(color=THEME["amber"], size=11),
+            y=1.0,
+            yref="paper",
+            text="Night Launch (Sep 28)",
+            showarrow=False,
+            xanchor="left",
+            yanchor="bottom",
+            xshift=4,
+            font=dict(color=THEME["amber"], size=11),
         )
     return apply_dark_theme(fig, title=title, height=370, xaxis_title="Week")
 

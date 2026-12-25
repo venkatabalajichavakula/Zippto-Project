@@ -190,3 +190,19 @@ def test_assistant_sql_validator():
     ]:
         ok_bad, _ = validate_read_only_sql(bad)
         assert ok_bad is False
+
+
+def test_weekly_trend_chart_all_16_weeks_no_typeerror(db_conn):
+    """Regression test: categorical W9 launch marker must not raise TypeError in Plotly."""
+    from src.analytics import get_weekly_performance
+    from src.charts import make_weekly_trend_chart
+
+    weekly_all = get_weekly_performance(db_conn, FilterState(since_launch_only=False))
+    fig = make_weekly_trend_chart(weekly_all, metric="orders", title="16-Week Trend")
+    assert fig is not None
+    assert len(fig.layout.shapes) == 1
+    assert len(fig.layout.annotations) == 1
+    # Also ensure post-launch-only view omits launch marker cleanly
+    weekly_post = get_weekly_performance(db_conn, FilterState(since_launch_only=True))
+    fig_post = make_weekly_trend_chart(weekly_post, metric="orders", title="Post-Launch Trend")
+    assert len(fig_post.layout.shapes) == 0
